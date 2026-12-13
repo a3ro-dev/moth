@@ -34,18 +34,29 @@ def best_lag(a, b, max_ms=40):
     return lags[int(np.argmax(c))] * HOP / SR * 1000, max(c) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9)
 
 
-def grid_offset(x, beat_s, t0=0.0):
-    """Median ms offset of onsets from beat positions t0 + k*beat (positive = late)."""
+def beat_offsets(x, beat_s, t0=0.0):
+    """(time s, offset ms) of the strongest onset near every beat position t0 + k*beat (positive = late)."""
     e = onset_env(x)
     k = int(0.04 * SR / HOP)
-    beats = np.arange(t0, len(x) / SR - 0.05, beat_s)
-    offs = []
-    for b in beats:
+    out = []
+    for b in np.arange(t0, len(x) / SR - 0.05, beat_s):
         i = int(b * SR / HOP)
         w = e[max(0, i - k): i + k + 1]
         if len(w) == 2 * k + 1 and w.max() > np.percentile(e, 75):
-            offs.append((int(np.argmax(w)) - k) * HOP / SR * 1000)
+            out.append((b, (int(np.argmax(w)) - k) * HOP / SR * 1000))
+    return out
+
+
+def grid_offset(x, beat_s, t0=0.0):
+    """Median ms offset of onsets from beat positions t0 + k*beat (positive = late)."""
+    offs = [o for _, o in beat_offsets(x, beat_s, t0)]
     return float(np.median(offs)) if offs else 0.0
+
+
+def grid_jitter(x, beat_s):
+    """Robust spread (ms) of per-beat onset offsets: 0 = every hit on the grid, 15+ = it audibly wobbles."""
+    offs = np.array([o for _, o in beat_offsets(x, beat_s)])
+    return float(1.4826 * np.median(np.abs(offs - np.median(offs)))) if len(offs) > 8 else 0.0
 
 
 def report(bus, mix, events, bar, decks):
@@ -67,6 +78,7 @@ def report(bus, mix, events, bar, decks):
                     lags.append(abs(lag))
     r["sync_ms"] = round(float(np.median(lags)), 1) if lags else None
     r["grid_ms"] = {d: round(grid_offset(deck_sig[d], beat), 1) for d in keys if np.abs(deck_sig[d]).max() > 0}
+    r["jitter_ms"] = {d: round(grid_jitter(deck_sig[d], beat), 1) for d in keys if np.abs(deck_sig[d]).max() > 0}
     # vocal clarity
     vox = sum(bus[(d, "vox")] for d in keys)
     bt = sum(bus[(d, "beat")] for d in keys)
@@ -101,6 +113,8 @@ def reward(r):
         terms.append(np.exp(-r["sync_ms"] / 10))  # 10 ms ~ the flam threshold
     if r.get("grid_ms"):
         terms.append(np.exp(-np.mean([abs(v) for v in r["grid_ms"].values()]) / 10))
+    if r.get("jitter_ms"):
+        terms.append(np.exp(-np.mean(list(r["jitter_ms"].values())) / 8))  # a wobbling grid is the jerky feel
     if r.get("vox_clarity_db") is not None:
         terms.append(1 / (1 + np.exp(-(r["vox_clarity_db"] - 0) / 2)))
     if r.get("timbre_mismatch_db") is not None:

@@ -9,6 +9,7 @@ import learn
 import lyrics
 import render
 import routine
+import sections
 import stems
 from brain import CRIT_SCHEMA, FAST, PERSONA, SKILL, WEIGHTS, agy, job_dir, listen, log
 
@@ -47,6 +48,9 @@ def deck_sheet(m: dict) -> dict:
         "n_bars": m["n_bars"], "bar_seconds": round(4 * m["beat_period"], 3),
         "ears": {k: ears.get(k) for k in ("genre", "language", "mood", "energy", "vibe", "warnings", "hooks")}
         | {"sections": [{k: s.get(k) for k in ("start_bar", "end_bar", "label", "vocals", "notes")} for s in ears.get("sections", [])]},
+        "USE_ONLY_THESE": {"why": "measured: grid is reliable and the groove is real in these bar ranges, and these are the real sung hook lines. "
+                           "Take every src window from here; the checker rejects a play over a broken grid, an intro/breakdown, a vocal cut mid-line, "
+                           "or a vocal with no real words.", **sections.menu(m)},
         "vocal_phrases_exact": [[ph["start_bar"], ph["end_bar"]] for ph in m["vocal_phrases"]],
         "lyrics_exact": {"legend": "start_bar: sung line (Whisper on the vocal stem; hooks' src_bar are grounded on these)",
                          "lines": [f"{ln['start_bar']:.2f}-{ln['end_bar']:.2f}: {ln['text']}" for ln in m.get("lyrics", [])]},
@@ -74,7 +78,9 @@ Write a routine of 40-65 seconds that a real person would replay, in the "oil an
 establish one record, then THE FLIP (its famous vocal on the other record's beat, key+tempo locked, on a downbeat,
 8+ clean bars). Your creativity is the pairing: which vocal, which beat, which moment. Hook in the first 2 seconds,
 famous moments only, long clean stretches, few moves (each one musical), FX 0 or 1. It must sound like one song.
-Fewer events played well beat many events. Pitch-shift one deck at most, by as little as possible.
+Fewer events played well beat many events. Pick the BEST parts of each record: every src window must come from
+USE_ONLY_THESE in decks.json (safe_beat_windows_bars for drums/bass/other, best_vocal_lines for vocals, played whole,
+start to end of the line). A famous, complete line over a solid groove beats a clever fragment from a weak section. Pitch-shift one deck at most, by as little as possible.
 Hard rules: one lead vocal at a time (except chops), one bassline at a time, drums/bass enter on a downbeat (at = whole
 number, ideally a multiple of 4), no dead air except one intentional gap, deck stretch at master_bpm <= 18% (use
 tempo_mult 0.5/2 for half/double time), semitones within +/-2 to fix keys for melodic overlaps.

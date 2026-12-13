@@ -31,6 +31,7 @@ import measure
 import render
 from mixer import KNOBS as mixer_knobs, mixer as console_mix
 import rules
+import sections
 import stems as stemlib
 from analyze import CACHE, band_energy, waveform
 
@@ -41,13 +42,33 @@ STEM_NAMES = ("vocals", "drums", "bass", "other")
 TARGET_LUFS = -10.0
 
 
+def clean_grid(db, half=8, tol=0.04):
+    """Downbeats are quantized to 20 ms frames, so using them raw puts every event start at a random +-10 ms.
+    Replace each by a robust line fit over its +-half bars (median slope, then inliers within tol s); bars whose
+    raw time is far off the fit are real tempo changes or model glitches and stay raw."""
+    db = np.asarray(db, float)
+    i = np.arange(len(db))
+    out = db.copy()
+    for k in i:
+        x, y = i[max(0, k - half): k + half + 1], db[max(0, k - half): k + half + 1]
+        if len(x) < 5:
+            continue
+        slope = np.median(np.diff(y))
+        keep = np.abs(y - (np.median(y - slope * x) + slope * x)) < tol
+        if keep.sum() >= 5:
+            fit = np.polyval(np.polyfit(x[keep], y[keep], 1), k)
+            if abs(fit - db[k]) < 1.5 * tol:
+                out[k] = fit
+    return out
+
+
 class Deck:
     def __init__(self, spec, master_bpm, window=None):
         self.meta = stemlib.profile(spec["id"])
         self.semitones = float(spec.get("semitones", 0))
-        bpm = self.meta["bpm"] * float(spec.get("tempo_mult", 1))
+        self.db = clean_grid(self.meta["downbeats"])
+        bpm = 240 / float(np.median(np.diff(self.db))) * float(spec.get("tempo_mult", 1))  # from the cleaned grid, not the model's rounded bpm
         self.ratio = master_bpm / bpm  # playback speed
-        self.db = np.array(self.meta["downbeats"])
         self.gain = 10 ** ((TARGET_LUFS - self.meta["lufs"]) / 20)
         self.raw = stemlib.stems(spec["id"])
         # only stretch the source bars the routine touches (+1 bar margin): full stems take a minute
@@ -374,6 +395,7 @@ def check(r: dict) -> dict:
         if not m:
             v.append(("SCHEMA", True, 1, 0, f"{tag}: unknown deck"))
             continue
+        v.extend(sections.check(m, e, tag))
         stems_ = e.get("stems") or list(STEM_NAMES)
         dur = e.get("bars", 1) if e["move"] != "chop" else (max(e.get("hits") or [0]) + e.get("beats", 1)) / 4
         src = float(e.get("src", 0))
@@ -398,7 +420,7 @@ def check(r: dict) -> dict:
                 vocal[e["deck"]][j] = 1
             if "bass" in stems_ and m["stem_profile"]["bass"][sbar] > 0.25:
                 bass[e["deck"]][j] = 1
-            if {"other", "vocals"} & set(stems_):
+            if {"other", "vocals", "bass"} & set(stems_):  # bass is pitched: A's bassline under B's hook clashes like any chord
                 harm[e["deck"]][j] = 1
 
     for (k, s_), o in occ.items():
@@ -419,7 +441,10 @@ def check(r: dict) -> dict:
         ca = shifted_camelot(metas[A]["camelot"], r["decks"][A].get("semitones", 0))
         cb = shifted_camelot(metas[B]["camelot"], r["decks"][B].get("semitones", 0))
         rel = rules.camelot_relation(ca, cb)
-        if ho >= 8 and rules.KEY_SCORE[rel] < 1:
+        if ho >= 8 and rules.KEY_SCORE[rel] <= 0.7:
+            v.append(("R18", True, 1, 0, f"{ca} vs {cb} ({rel}) is a key mismatch under {ho} beats where both decks play pitched stems (vocals/other/bass). "
+                      "Keep the drums of one deck under the other deck's vocal/other and drop its bass, or shift semitones"))
+        elif ho >= 8 and rules.KEY_SCORE[rel] < 1:
             v.append(("R18", False, 3, rules.KEY_SCORE[rel], f"{ca} vs {cb} ({rel}) under {ho} beats of melodic overlap; try semitones"))
     for k, d in r["decks"].items():
         mult = float(d.get("tempo_mult", 1))
